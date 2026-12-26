@@ -1,12 +1,85 @@
-version: '2'
-
+# Monero mining with P2Pool: your own pruned Monero node, a P2Pool node on
+# top of it, and XMRig mining to P2Pool. No pool operator, no fee: P2Pool
+# pays straight to WALLET in the Monero blocks it finds.
+# Copy sample.env to .env and set WALLET to your own address first.
 services:
-  xmrig:
-    restart: always
-    hostname: xmrig
-    container_name: xmrig
-    build: ./
-    logging:
+  monerod:
+    build: ./monerod
+    container_name: monerod
+    restart: unless-stopped
+    command:
+      - --data-dir=/data
+      - --prune-blockchain
+      - --sync-pruned-blocks
+      - --non-interactive
+      - --rpc-bind-ip=0.0.0.0
+      - --rpc-bind-port=18081
+      - --confirm-external-bind
+      - --restricted-rpc
+      - --zmq-pub=tcp://0.0.0.0:18083
+      - --out-peers=32
+      - --in-peers=64
+      - --no-igd
+      - --enforce-dns-checkpointing
+      - --enable-dns-blocklist
+    ports:
+      - "18080:18080"   # Monero p2p; forward it on your router for better connectivity
+    volumes:
+      - monero-data:/data
+    logging: &logging
       options:
-        max-size: 50m
+        max-size: 10m
+        max-file: "3"
+
+  p2pool:
+    build: ./p2pool
+    container_name: p2pool
+    restart: unless-stopped
+    depends_on:
+      - monerod
+    # P2Pool takes "--option value", not "--option=value".
+    command:
+      - --host
+      - monerod
+      - --rpc-port
+      - "18081"
+      - --zmq-port
+      - "18083"
+      # Falls back to the repo author's address if WALLET is not set.
+      - --wallet
+      - ${WALLET:-47awNeyfVMgBxARBh19jSFCPTDxuFbVdyD9evJgr69b1TCVAcXEAzvNdjjPZ8ErEegBWysdoducfvH7W5DUEBbMBQuCXnQT}
+      - --stratum
+      - 0.0.0.0:3333
+      - --data-dir
+      - /data
+      - --no-upnp
+      - ${P2POOL_CHAIN:---nano}   # --nano or --mini
+    ports:
+      - "${P2POOL_P2P_PORT:-37890}:${P2POOL_P2P_PORT:-37890}"   # P2Pool p2p: nano 37890, mini 37888
+    volumes:
+      - p2pool-data:/data
+    logging: *logging
+
+  xmrig:
+    build: ./xmrig
+    container_name: xmrig
+    restart: unless-stopped
+    depends_on:
+      - p2pool
+    # Root in a privileged container lets XMRig apply the RandomX MSR tweak
+    # (needs the host's msr module, see README); it restores it on exit.
     privileged: true
+    command:
+      - --url=p2pool:3333
+      - --user=${WORKER_NAME:-xmrig}
+      - --coin=monero
+      - --donate-level=0
+      - --cpu-priority=0
+      - --randomx-wrmsr=-1
+      - --no-color
+      - --print-time=300
+    logging: *logging
+
+volumes:
+  monero-data:
+  p2pool-data:
